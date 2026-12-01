@@ -144,7 +144,7 @@ batch's own class (Indica, Sativa, …), set in the ERP on the batch. It is **no
 the server never falls back to it: an item-grain offer (`batchId: null`), a batch with no class and a
 batch whose class was deleted all have `null`. Read it as `offer.batchClassName ?? null` (an older
 environment omits both fields), render it only when it is not `null`, and never copy the item's class
-onto batch rows. The `classId` filter and the `classes` facet still use the **item's** class, so an item
+onto batch rows. The `classIds` filter and the `classes` facet still use the **item's** class, so an item
 with a Sativa batch is not found under Sativa unless the item itself is. Cart lines carry no batch class.
 
 ### 4. Missing money is `null` and never `0`
