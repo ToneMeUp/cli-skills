@@ -324,8 +324,9 @@ const pager = createItemPager({ categoryIds: [filters.categories[0]!.id], sort: 
 - **`tags` is empty for every storefront today** — the ERP has no authoritative SKU-tag relationship,
   so the facet is empty and a requested `tagId` matches nothing. A known limitation, not a bug to
   work around.
-- Counts reflect the query you pass: pass the currently applied filters for co-varying counts, pass
-  nothing for catalogue-wide ones.
+- **Counts are global** for the catalogue revision, whatever query you pass: the filters endpoint
+  validates the query and uses it only to separate the cache entry, and `response.filters` on
+  `getItems` is global too. Do not expect counts to co-vary with the applied filters.
 - `getItems` already returns the same facets on `response.filters`, so a first paint needs one request
   rather than two. `getFilters` is for refreshing facets without refetching items.
 - **`getFilters` rejects `cursor` and `sort`** with `400 InvalidQuery` rather than ignoring them.
@@ -334,6 +335,11 @@ const pager = createItemPager({ categoryIds: [filters.categories[0]!.id], sort: 
 - Sorts, and this is the whole accepted set: `default` · `nameAsc` · `nameDesc` · `priceAsc` ·
   `priceDesc`. `default` is deterministic name plus `skuId` — **there is no merchandising order and no
   "featured" sort to ask for.** Anything else is `400 InvalidQuery`.
+- **Promotional items are a filter, not a sort.** An item carries `promotional`, the seller's one
+  Promotional mark (the same for every buyer; it never changes which items a buyer sees); older
+  environments omit it, so read `item.promotional ?? false`. `promotional: true` on `getItems` /
+  `createItemPager` keeps only those items and `false` only the others, before paging; omit it for all.
+  A "Featured" row is `createItemPager({ promotional: true })`. Needs `@illumify/sdk` 0.2.9.
 - Search text is normalised server-side (Unicode FormKC, case, whitespace), so send the shopper's text
   unchanged.
 - **Search is capped at 400 characters, and the cap is a refusal rather than a truncation** — a longer
