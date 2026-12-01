@@ -139,6 +139,14 @@ stable commercial identity; `offerRevision` is context-bound change detection; t
 is the whole read model state used by cursors. A known customer's `customerFacilityKey` comes only from
 `session.facilityList` and goes on each cart line byte-for-byte.
 
+**A batch can have its own class.** A batch offer carries `batchClassId` and `batchClassName`: the
+batch's own class (Indica, Sativa, …), set in the ERP on the batch. It is **not** the item's class, and
+the server never falls back to it: an item-grain offer (`batchId: null`), a batch with no class and a
+batch whose class was deleted all have `null`. Read it as `offer.batchClassName ?? null` (an older
+environment omits both fields), render it only when it is not `null`, and never copy the item's class
+onto batch rows. The `classId` filter and the `classes` facet still use the **item's** class, so an item
+with a Sativa batch is not found under Sativa unless the item itself is. Cart lines carry no batch class.
+
 ### 4. Missing money is `null` and never `0`
 
 `unitPrice` is **gross**. `discountPercent` is resolved independently and stays separate — do not
@@ -282,13 +290,6 @@ filename, a `skuId`, or anything in the theme's own assets. `assetBaseUrl` serve
 files** and never product media. If the photo you show is `null` (`item.primaryImage` for an item view,
 `offerImage(item, offer)` for a picked offer), there is no image — render a placeholder you shipped in
 the theme.
-
-**A batch can have its own class.** A batch offer carries `batchClassId` and `batchClassName`: the
-batch's own class (Indica, Sativa, …), set in the ERP on the batch. It is **not** the item's class, and
-the server never falls back to it: an item-grain offer (`batchId: null`), a batch with no class and a
-batch whose class was deleted all have none. Read it as `offer.batchClassName ?? null` (an older
-environment omits both fields) and show nothing when it is `null`, for example
-`Batch {offer.batchName} · Class {offer.batchClassName}`. Do not copy the item's class onto batch rows.
 
 **A batch can have its own photos.** `getItems()` and `getItem()` items carry
 `batchImages: { batchId, primaryImage, imageList }[]`. Read it as `item.batchImages ?? []`: an older
