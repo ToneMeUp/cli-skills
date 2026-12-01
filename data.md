@@ -283,6 +283,13 @@ files** and never product media. If the photo you show is `null` (`item.primaryI
 `offerImage(item, offer)` for a picked offer), there is no image — render a placeholder you shipped in
 the theme.
 
+**A batch can have its own class.** A batch offer carries `batchClassId` and `batchClassName`: the
+batch's own class (Indica, Sativa, …), set in the ERP on the batch. It is **not** the item's class, and
+the server never falls back to it: an item-grain offer (`batchId: null`), a batch with no class and a
+batch whose class was deleted all have none. Read it as `offer.batchClassName ?? null` (an older
+environment omits both fields) and show nothing when it is `null`, for example
+`Batch {offer.batchName} · Class {offer.batchClassName}`. Do not copy the item's class onto batch rows.
+
 **A batch can have its own photos.** `getItems()` and `getItem()` items carry
 `batchImages: { batchId, primaryImage, imageList }[]`. Read it as `item.batchImages ?? []`: an older
 environment omits it. An entry exists only for a batch that has a Marketplace photo **and** an offer in the
