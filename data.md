@@ -340,6 +340,10 @@ const pager = createItemPager({ categoryIds: [filters.categories[0]!.id], sort: 
   environments omit it, so read `item.promotional ?? false`. `promotional: true` on `getItems` /
   `createItemPager` keeps only those items and `false` only the others, before paging; omit it for all.
   A "Featured" row is `createItemPager({ promotional: true })`. Needs `@illumify/sdk` 0.2.9.
+- **`potencySummary: "highest" | "average"`** on `getItems` / `createItemPager` / `getItem` adds a
+  SKU-level lab summary: `item.potency` and `item.potencySummaryMode` (`"Highest"` / `"Average"`), both
+  `null` unless asked for or when no in-stock, unexpired batch has lab data. It is separate from each
+  batch offer's own `potency`, and changing it means a new pager.
 - Search text is normalised server-side (Unicode FormKC, case, whitespace), so send the shopper's text
   unchanged.
 - **Search is capped at 400 characters, and the cap is a refusal rather than a truncation** — a longer
