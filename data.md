@@ -558,6 +558,60 @@ app` ("A group link").
   a whole package can sit in one store's cart lines only. `checkout` returns one order per store location:
   show all of `orderList`.
 
+## Request budget: every read lands on the seller's ERP
+
+A theme is a static site, so its reads are sent by **every shopper's browser**, not once by you. Each
+read reaches the seller's ERP and costs server and database work — a conditional request can skip full
+hydration, but nothing makes excess reads free. Cost is visitors × reads per view: a page that sends 10
+reads per visit sends 10,000 when a thousand shoppers open it, on a database the seller's own staff work
+in. Plan the number of reads per view before the layout.
+
+What one view should cost:
+
+| view | reads |
+| --- | --- |
+| a list or grid, first paint | `getSession()` once per document, plus the first `getItems` page — it already carries `filters`, `filteredItemCount` and `totalItemCount` |
+| each further page | one `getItems`, when the shopper presses "Load more" |
+| a product page | one `getItem`; `getPackages` only when the shopper opens a package list |
+| the cart | one `getCart`; a burst of edits sent as one `replaceCart` |
+| `/print` | the whole catalogue, one page after another — the only view allowed to walk it |
+
+The rules that keep a theme inside that:
+
+- **Never one read per item.** No `getItem`, `getPackages` or `getFilters` per card, row, offer or loaded
+  item — not on render, not in a `Promise.all`, not on hover, not as cards scroll into view. The list
+  projection carries everything a card shows; a detail is read when the shopper opens that product.
+- **Walk the whole catalogue only on `/print`.** Elsewhere show the first page and load the next one only
+  when the shopper presses "Load more" — no infinite scroll, which keeps firing while its trigger stays
+  visible, no chaining pages until `hasMore` is false, no prefetching pages "to have them ready", and no
+  walking to compute a total, a facet or a price range: the first page already carries the counts and
+  the facets.
+- **Facets cost no extra read.** Counts are global (Filtering above), so `response.filters` on the first
+  `getItems` is the answer. Never call `getFilters` per facet group, and not again on every toggle.
+- **Wait for the shopper to stop.** Search waits about 300 ms after the last keystroke and for 2–3
+  characters; a run of facet or sort clicks becomes one read; a burst of quantity edits becomes one cart
+  write. Abort an obsolete read with `signal`, but debounce before sending: cancelling cannot promise the
+  server skipped the work.
+- **No polling by default.** Do not refresh on a timer, on window focus or on `visibilitychange`. A page
+  meant to stay open all day (a buyer menu) may refresh **at most every 15 minutes, only while
+  `document.visibilityState === "visible"`**, re-reading the first page rather than walking. A tick that
+  falls while the tab is hidden is skipped, not made up when the tab is shown again.
+- **Bounded recovery, never your own retry loop.** Direct SDK reads never retry. `createItemPager` owns
+  its restart on `409 CatalogRevisionChanged` — at most one recovery fetch per `loadMore`, two restarts
+  per pager by default — so do not wrap it in another retry. A catalogue read that fails with a `5xx` is
+  not retried automatically: show "Try again" and let the shopper click it. `503 CatalogCapacityExceeded`
+  is not worth that button — the same query fails the same way, so say so and offer a narrower one.
+  Confirming a `409 OfferUnavailable` with a targeted `getItem` is for the edits in that one write,
+  de-duplicated by `skuId`. Checkout recovery follows `illumify skills get app`, not this rule.
+- **One session read per document.** Read it once and share the result across components and routes;
+  never call `getSession()` per component or per route change. Read it again only on an explicit retry
+  after a failure, or once when a shopper's action proves it stale (a destination that is no longer
+  valid) — never from an automatic effect or timer.
+
+Count before you ship: open each view in `illumify dev` with the browser's network panel and check the
+number of requests to `IllumifyStorefront.config.apiBaseUrl` against the table. Fixtures make every read
+free and instant, so a fan-out that would hurt the seller looks fine there.
+
 ## Caching: prices are not cacheable
 
 `session` is served `private, no-store`. The list, detail, filters and packages reads are `private, no-cache`
