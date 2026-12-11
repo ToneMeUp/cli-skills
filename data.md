@@ -136,7 +136,9 @@ no longer carry `customerFacilityKey`.
 
 `offerId`, `offerRevision` and `stockCompanyKey` are opaque. Never parse or compose them. `offerId` is
 stable commercial identity; `offerRevision` is context-bound change detection; the envelope `revision`
-is the whole read model state used by cursors. A known customer's `customerFacilityKey` comes only from
+is a hash of that response's own content for a complete items list, detail or filters response.
+Only a windowed items response carries the dependency revision its cursor is checked against.
+Revisions from different endpoints are not interchangeable. A known customer's `customerFacilityKey` comes only from
 `session.facilityList` and goes on each cart line byte-for-byte.
 
 **A batch can have its own class.** A batch offer carries `batchClassId` and `batchClassName`: the
@@ -311,8 +313,10 @@ placeholder. `offerImageList(item, offer)` does the same for a gallery: the batc
 ## Filtering and search
 
 ```ts
-const { filters } = await getFilters();
-const pager = createItemPager({ categoryIds: [filters.categories[0]!.id], sort: "nameAsc" });
+const pager = createItemPager({ sort: "nameAsc" });
+const firstPage = await pager.loadMore();
+const { filters } = firstPage.response;
+// Render pager.items and these facets; a shopper's filter change starts a new pager.
 ```
 
 - **OR within one group, AND across groups.** `categoryIds: [4, 9]` means either category;
@@ -324,11 +328,12 @@ const pager = createItemPager({ categoryIds: [filters.categories[0]!.id], sort: 
 - **`tags` is empty for every storefront today** — the ERP has no authoritative SKU-tag relationship,
   so the facet is empty and a requested `tagId` matches nothing. A known limitation, not a bug to
   work around.
-- **Counts are global** for the catalogue revision, whatever query you pass: the filters endpoint
+- **Counts are global** within the resolved catalogue scope, whatever query you pass: the filters endpoint
   validates the query and uses it only to separate the cache entry, and `response.filters` on
   `getItems` is global too. Do not expect counts to co-vary with the applied filters.
 - `getItems` already returns the same facets on `response.filters`, so a first paint needs one request
-  rather than two. `getFilters` is for refreshing facets without refetching items.
+  rather than two. `getFilters` only fills a missing facet UI gap after the page's own data read;
+  it is not an app-root read or a prerequisite for the first `getItems`.
 - **`getFilters` rejects `cursor` and `sort`** with `400 InvalidQuery` rather than ignoring them.
   Neither member exists on its query type, so that refusal is a compile error instead of a runtime
   one.
@@ -560,64 +565,87 @@ app` ("A group link").
 
 ## Request budget: every read lands on the seller's ERP
 
-A theme is a static site, so its reads are sent by **every shopper's browser**, not once by you. Each
-read reaches the seller's ERP and costs server and database work — a conditional request can skip full
-hydration, but nothing makes excess reads free. Cost is visitors × reads per view: a page that sends 10
-reads per visit sends 10,000 when a thousand shoppers open it, on a database the seller's own staff work
-in. Plan the number of reads per view before the layout.
-
-What one view should cost:
+Every shopper's reads cost the seller server and database work. Conditional requests still cost
+work. Plan and count reads per view before choosing the layout.
 
 | view | reads |
 | --- | --- |
-| a list or grid, first paint | `getSession()` once per document, plus the first `getItems` page — it already carries `filters`, `filteredItemCount` and `totalItemCount` |
-| each further page | one `getItems`, when the shopper presses "Load more" |
-| a product page | one `getItem`; `getPackages` only when the shopper opens a package list |
-| the cart | one `getCart`; a burst of edits sent as one `replaceCart` |
-| `/print` | the whole catalogue, one page after another — the only view allowed to walk it |
+| home, list or grid, first paint | one `getItems`; `getSession()` once per document when needed |
+| each further list page | one `getItems`, only when the shopper presses "Load more" |
+| product | one `getItem`; at most one `getFilters` for missing displayed facet ids; `getPackages` only when the shopper opens packages |
+| cart | one `getCart`; coalesce a burst of edits into one `replaceCart` |
+| `/print` | the whole catalogue, one page after another; the only view allowed to walk it automatically |
 
-The rules that keep a theme inside that:
-
-- **Never one read per item.** No `getItem`, `getPackages` or `getFilters` per card, row, offer or loaded
-  item — not on render, not in a `Promise.all`, not on hover, not as cards scroll into view. The list
-  projection carries everything a card shows; a detail is read when the shopper opens that product.
-- **Walk the whole catalogue only on `/print`.** Elsewhere show the first page and load the next one only
-  when the shopper presses "Load more" — no infinite scroll, which keeps firing while its trigger stays
-  visible, no chaining pages until `hasMore` is false, no prefetching pages "to have them ready", and no
-  walking to compute a total, a facet or a price range: the first page already carries the counts and
-  the facets.
-- **Facets cost no extra read.** Counts are global (Filtering above), so `response.filters` on the first
-  `getItems` is the answer. Never call `getFilters` per facet group, and not again on every toggle.
-- **Wait for the shopper to stop.** Search waits about 300 ms after the last keystroke and for 2–3
-  characters; a run of facet or sort clicks becomes one read; a burst of quantity edits becomes one cart
-  write. Abort an obsolete read with `signal`, but debounce before sending: cancelling cannot promise the
-  server skipped the work.
-- **No polling by default.** Do not refresh on a timer, on window focus or on `visibilitychange`. A page
-  meant to stay open all day (a buyer menu) may refresh **at most every 15 minutes, only while
-  `document.visibilityState === "visible"`**, re-reading the first page rather than walking. A tick that
-  falls while the tab is hidden is skipped, not made up when the tab is shown again.
-- **Bounded recovery, never your own retry loop.** Direct SDK reads never retry. `createItemPager` owns
-  its restart on `409 CatalogRevisionChanged` — at most one recovery fetch per `loadMore`, two restarts
-  per pager by default — so do not wrap it in another retry. A catalogue read that fails with a `5xx` is
-  not retried automatically: show "Try again" and let the shopper click it. `503 CatalogCapacityExceeded`
-  is not worth that button — the same query fails the same way, so say so and offer a narrower one.
-  Confirming a `409 OfferUnavailable` with a targeted `getItem` is for the edits in that one write,
-  de-duplicated by `skuId`. Checkout recovery follows `illumify skills get app`, not this rule.
-- **One session read per document.** Read it once and share the result across components and routes;
-  never call `getSession()` per component or per route change. Read it again only on an explicit retry
-  after a failure, or once when a shopper's action proves it stale (a destination that is no longer
-  valid) — never from an automatic effect or timer.
-
-Count before you ship: open each view in `illumify dev` with the browser's network panel and check the
-number of requests to `IllumifyStorefront.config.apiBaseUrl` against the table. Fixtures make every read
-free and instant, so a fan-out that would hurt the seller looks fine there.
+- **Don't read filters at the app root or on every page.** A list takes facets from its own first
+  `getItems().filters`, including after full document navigation. A page with no facet UI reads none.
+  A detail page first uses facets already held in the same scope; only if a displayed category,
+  brand or other facet id is missing may it call `getFilters` once, after `getItem`. With a full
+  reload and no provably scoped saved facets, that one gap-filling read is allowed on the detail
+  page. It is never a root initializer or a prerequisite for the list. Full reloads are supported,
+  but each creates a new document: "one session read per document" does not justify a filters read
+  on every navigation. The caching rules below define when a saved facet copy can cross documents.
+- **Don't fan out reads per item or per facet value.** No detail, filters or packages read per card,
+  row or offer, and no `getItems` per category, brand or other facet value on render, hover or scroll.
+  A home page sends one `getItems` and groups the returned items by `categoryId` in the browser.
+  Per-category reads multiply expensive catalogue work even when sent together. If `nextCursor` is
+  non-null, this is only the first window of up to 100 items (for example above 5,000 items or 1 MB
+  compressed). Show that window as returned and link to category pages; do not auto-page or fill
+  category rows with extra reads.
+- **Don't run catalogue reads in parallel.** `getItems`, `getFilters`, `getItem` and `getPackages`
+  run one at a time, including recovery; no `Promise.all` over them. Parallel reads compete for the
+  seller's database and can make every read slower. `getSession` alongside the first catalogue read
+  is fine. Confirming `OfferUnavailable` for unsaved edits uses at most one detail read per distinct
+  `skuId`, sequentially; saved lines use the cart's attached state first.
+- **Don't compare items/detail revisions with saved facets.** Each complete list, detail and filters
+  response hashes its own content; a windowed list carries its cursor's dependency revision. These
+  are separate revision domains, so a mismatch does not mean filters changed. Adopt `response.filters`
+  whenever a list returns them. On detail, only missing displayed facet ids justify the one filters
+  read; never "revision changed → refetch filters".
+- **Don't walk the whole catalogue outside `/print`.** Other list pages load the next window only on
+  "Load more"; no infinite scroll, automatic chaining, prefetching, or walks to calculate totals,
+  facets or price ranges. The first page already carries counts and facets.
+- **Don't send a request per keystroke or click.** Debounce search about 300 ms, require 2–3 characters,
+  coalesce facet/sort changes and cart edits, and abort obsolete reads with `signal`. Cancelling does
+  not guarantee the server skipped the work, so debounce before sending.
+- **Don't poll by default.** No refresh on focus or `visibilitychange`. An all-day buyer menu may
+  refresh its first page at most every 15 minutes, only while visible. Skip hidden ticks rather than
+  making them up when shown; never walk the catalogue on a tick.
+- **Don't build retry loops.** Direct SDK reads never retry. `createItemPager` owns at most one recovery
+  fetch per `loadMore` and two revision restarts per pager by default; don't wrap it in another retry.
+  Ordinary 5xx reads wait for a shopper's "Try again". `503 CatalogCapacityExceeded` requires a narrower
+  query instead: the same query fails again. Checkout follows `app`, including its idempotency rules.
+- **Don't read the session per component or client-side route.** Share one read per document. Read it
+  again only on explicit retry after failure, or once when a shopper action proves it stale (such as
+  a destination becoming invalid); never from a timer or an automatic refresh effect.
+- **Don't sign off on fixtures or a faked server value.** An injected old revision proves only that
+  recovery runs, not that it stays quiet with real, unchanged data. Fixtures also hide the cost of
+  fan-out. In `illumify dev`, count requests to the injected `apiBaseUrl` for home, list and product
+  against this table with the catalogue unchanged. When the linked site is `AnonymousAllowed`, use
+  that real site. For the hosted check, first verify the upload target theme has no live assignment
+  serving it unpinned: an unpinned assignment serves the newest upload immediately. Upload there,
+  using `--preview-as-customer <id>` for customer pricing, and count the same views in the hosted
+  preview before shoppers receive the change. Record observed counts separately from simulated tests.
 
 ## Caching: prices are not cacheable
 
 `session` is served `private, no-store`. The list, detail, filters and packages reads are `private, no-cache`
-with weak ETags. **Nothing derived from a priced response belongs in `localStorage`,
-`sessionStorage`, or a service worker** — and a service worker is forbidden by the CSP anyway. Prices
-are resolved per request, for whoever asked.
+with weak ETags. **Never persist priced items, offers, availability, carts or whole response envelopes
+in `localStorage`, `sessionStorage` or a service worker.** Prices are resolved per request, for whoever
+asked; service workers are also forbidden by the CSP.
+
+**A facets-only copy contains no prices and may be saved per tab only with proof of scope.** Save
+only the `filters` object, never its priced parent response. Bind it to the exact origin and injected
+`apiBaseUrl`, plus documented, server-issued scope evidence that the new document can validate for
+the same site, shopper authority and pricing scope. Invalidate it on any scope change, sign-in or
+sign-out; replace it whenever the page's list returns `response.filters`. A slug, equal URLs alone,
+`shopperContext: "Identified"`, `pricingContext: "Customer"`, matching facet ids or an items/detail
+revision do not prove the same customer or pricing scope across page loads.
+
+The supported bootstrap/session currently exposes no stable identity-and-pricing scope marker that
+proves all of those facts across documents. Do not invent a field, infer a scope digest, or add reads
+just to validate a cache. Without that proof, keep facets in document memory only, scoped to the exact
+injected API base, and discard them with the document or any authority change. A direct detail load
+may then make its one gap-filling `getFilters` read; a list still uses its own `response.filters`.
 
 ## The cart is real, and it is not in this package
 
@@ -691,23 +719,13 @@ keys to exercise compound identity and shared stock. The fixture cart and checko
 One thing to know while writing code against it: `session.themeKey` is `null`, and the type says
 otherwise. `illumify skills get deploy` has the scenarios and the rest of the divergences.
 
-## Nothing here has been seen on the wire yet
+## Verification uses the linked environment
 
-Stated plainly because the alternative is a false sense of measurement. The shopper routes are **not
-yet proxied on the shared environments** — the catalog prefix answers a redirect, the signature of an
-unrouted prefix — so no shape in this package has been exercised against a live storefront. Every wire
-shape is synchronised against the backend's generated contracts and checked in both directions, and
-every behavioural claim is read from the server's source. None of it is *measured*.
-
-The cart and the checkout are one degree less proven still. Their contract is read from the server's own
-source — routes, request and response shapes, error codes, per-line destinations and shared stock — and
-the backend's own focused tests are green, but the cart slice's end-to-end cases were **stopped before
-revalidation** rather than passed. So build against the shapes with confidence and treat the first live
-run as the first live run.
-
-What that means for you: the shapes are trustworthy and the plumbing is not proven. If a call answers a
-redirect or a 404 that none of the causes above explain, suspect the route before you suspect your
-code, and say what you ran rather than working around it.
+Generated contracts establish shapes, not a theme's real request count or hosted behavior. Record
+what was actually measured against the linked site and hosted preview, as described in Request
+budget. A fixture run or a substituted response is useful for a recovery branch, but cannot prove
+that the real, unchanged catalogue stays within budget. A redirect or unexpected bare 404 is a failed
+check to investigate, not proof that every shared environment lacks shopper routing.
 
 ## The SDK is not a security boundary
 

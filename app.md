@@ -494,7 +494,12 @@ you want to exist.
   the server re-derives every one of them from `offerId` and re-prices at cart time, again at prepare,
   and a third time inside the checkout transaction. A price your page sends is not rejected; it is not
   read.
-- **At most 100 unique offers**, quantities greater than zero with at most four decimal places.
+- **The server allows at most 5,000 lines**, with quantities greater than zero and at most four
+  decimal places. This counts lines, including different destinations for the same offer. **Don't
+  copy the limit into theme validation**: a client cap can silently keep refusing a line after the
+  server limit changes. Let the server decide. `400 TooManyOffers` returns only
+  `response.code === "TooManyOffers"`, with no cart or message; show the theme's own copy, such as
+  "Remove a line before adding another." Retrying the same selection cannot fix it.
 
 **The anonymous cart is found by a cookie, and that is the one cookie in this contract.** Storefront-
 scoped, `HttpOnly`, and only the hash of its token is stored. It belongs to the browser profile rather
@@ -513,6 +518,35 @@ treats either as an error is broken in the same way: show the shopper the new nu
 decide. Do not retry with the stale revision, and never send a remembered or hand-made revision — a
 stale one that happens to match is the one case the server cannot catch.
 
+### Don't tell the shopper to retry an unchanged refusal
+
+A cart error code must lead to a corrective action, not a generic "couldn't update, try again".
+The server's code is for your handler; show your own shopper-facing copy. Adopt attached cart state
+before considering another read. A refusal with only a code does not promise a server message.
+
+| cart code | shopper action |
+| --- | --- |
+| `TooManyOffers` | Remove a line before adding another; don't retry the same selection. |
+| `CartVersionConflict` | Adopt the attached cart, re-apply the shopper's intent under a bounded conflict recovery. |
+| `PricingChanged` | Show the attached repriced cart and ask the shopper to review the new prices. |
+| `InsufficientInventory` | Reduce quantities across destinations to fit available stock. |
+| `OfferUnavailable`, `InvalidOffer` | Remove the unavailable line or choose a currently listed offer. |
+| `FacilitySelectionRequired`, `InvalidCustomerFacility` | Choose a current destination. |
+| `InvalidGuestAllocation` | Correct the delivery allocation for the affected line. |
+| `InvalidQuantity` | Enter a positive quantity with at most four decimal places; a package is exactly one. |
+| `InvalidOfferRevision` | Reload the affected product, review it, and add it using the revision actually displayed. |
+| `DuplicateOffer` | Combine or remove duplicate lines for the same offer and destination. |
+| `InvalidCart` | Review and rebuild the selection; an unchanged request remains invalid. |
+| `CartCheckedOut` | Show the placed order; a deliberate new purchase starts a fresh cart. |
+| `InvalidStorefrontWrite` | Report a shop problem; repeated shopper clicks cannot repair the adapter. |
+| `PricingUnavailable` | Explain that pricing is unavailable and ask the shopper to contact the seller. |
+
+Keep "Try again" for network failures and 5xx responses without their own handling rule. Unknown
+4xx codes need a non-retry fallback asking the shopper to review the selection or contact the seller.
+**Checkout is different:** a `503` carrying `orderList` means orders were placed. Show confirmation;
+any checkout retry sends the identical saved body with the same `idempotencyKey`, including after an
+unknown network outcome. Rebuilding the body or key can duplicate an order or cause a conflict.
+
 ### Checkout is two calls, and one checkout is several orders
 
 `prepareCheckout` writes nothing and places no order. It returns a protected token good for **15
@@ -526,7 +560,8 @@ the whole transaction rolls back.
 
 `idempotencyKey` is yours to generate, and it is what makes a retry safe. Generate it **once per
 checkout the shopper started**, not per network request: the same key with the same body returns the
-same orders, and a fresh key on a retry places a second order.
+same orders, and a fresh key on a retry places a second order. Save the complete body with the key; every retry
+resends both unchanged.
 
 **`checkout` also takes an optional `note`** (at most 1000 characters after trim) that goes on every
 order of the checkout, and `salesRepKey` from the session's `salesRepOptionList` (`illumify skills get
