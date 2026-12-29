@@ -497,9 +497,10 @@ you want to exist.
 - **The server allows at most 5,000 lines**, with quantities greater than zero and at most four
   decimal places. This counts lines, including different destinations for the same offer. **Don't
   copy the limit into theme validation**: a client cap can silently keep refusing a line after the
-  server limit changes. Let the server decide. `400 TooManyOffers` returns only
-  `response.code === "TooManyOffers"`, with no cart or message; show the theme's own copy, such as
-  "Remove a line before adding another." Retrying the same selection cannot fix it.
+  server limit changes. Let the server decide. `400 TooManyOffers` returns
+  `response.code === "TooManyOffers"` and a shopper `response.message`, with no cart; show that message
+  (or your own copy, such as "Remove a line before adding another."). Retrying the same selection cannot
+  fix it.
 
 **The anonymous cart is found by a cookie, and that is the one cookie in this contract.** Storefront-
 scoped, `HttpOnly`, and only the hash of its token is stored. It belongs to the browser profile rather
@@ -518,13 +519,35 @@ treats either as an error is broken in the same way: show the shopper the new nu
 decide. Do not retry with the stale revision, and never send a remembered or hand-made revision — a
 stale one that happens to match is the one case the server cannot catch.
 
-### Don't tell the shopper to retry an unchanged refusal
+### Show the shopper the refusal message, when it happens
 
-A cart error code must lead to a corrective action, not a generic "couldn't update, try again".
-The server's code is for your handler; show your own shopper-facing copy. Adopt attached cart state
-before considering another read. A refusal with only a code does not promise a server message.
+When a cart or checkout call is refused, the rejected error's `response` carries two fields with two
+jobs:
 
-| cart code | shopper action |
+- **`response.code` is for your code.** Branch on it to decide what the page does: adopt the attached
+  cart, highlight the line, keep the form filled in. The table below says what each code needs.
+- **`response.message` is for the shopper.** A short plain message written for a buyer, such as "Some
+  items are no longer available. Remove them to continue." It never holds internal detail; the server
+  logs the reason (which item, which account) for the seller's support team.
+
+So, every time a call rejects:
+
+1. **Show `error.response.message` to the shopper, at the moment it happens and next to what failed**
+   (the cart line, the quantity, the checkout button or the guest form), not only in a console or a
+   toast that disappears before it can be read.
+2. **Render it as plain text**: a text node or `textContent`, never `innerHTML`.
+3. **Never show the code, and never show `error.message`.** On this adapter `error.message` is the code
+   (`"CartVersionConflict"`), kept for themes that already compare it. A buyer must not see either.
+4. **Fall back to your own sentence when `message` is missing or empty**: a `404`, a network failure
+   with no `response`, a server older than this field, or a code you do not handle. The fallback must
+   still tell the shopper what to do next.
+5. **Your own copy may replace the message for a code you handle specially**, as long as it states the
+   same next step.
+
+A cart error must lead to a corrective action, not a generic "couldn't update, try again". Adopt attached
+cart state before considering another read.
+
+| cart code | what your page does |
 | --- | --- |
 | `TooManyOffers` | Remove a line before adding another; don't retry the same selection. |
 | `CartVersionConflict` | Adopt the attached cart, re-apply the shopper's intent under a bounded conflict recovery. |
@@ -539,7 +562,14 @@ before considering another read. A refusal with only a code does not promise a s
 | `InvalidCart` | Review and rebuild the selection; an unchanged request remains invalid. |
 | `CartCheckedOut` | Show the placed order; a deliberate new purchase starts a fresh cart. |
 | `InvalidStorefrontWrite` | Report a shop problem; repeated shopper clicks cannot repair the adapter. |
-| `PricingUnavailable` | Explain that pricing is unavailable and ask the shopper to contact the seller. |
+| `PricingUnavailable` | Explain that prices could not be checked; let the shopper try again shortly, and contact the seller if it keeps happening. |
+
+Checkout refusals follow the same rule. Some need the seller rather than another attempt: for
+`AmbiguousGuest` (the buyer's licence matches more than one of the seller's customers) and
+`SalesOrderValidationFailed`, show the message and point the shopper to the seller; do not offer to
+retry. `IdempotencyConflict` means this cart was already submitted: show the message and do not place it
+again. For `InvalidGuest` and `NoteTooLong`, keep what the shopper typed and show the message beside the
+form.
 
 Keep "Try again" for network failures and 5xx responses without their own handling rule. Unknown
 4xx codes need a non-retry fallback asking the shopper to review the selection or contact the seller.
@@ -731,6 +761,11 @@ connect-src 'self'; manifest-src 'self'; worker-src 'none'; frame-src 'none';
 frame-ancestors 'none'; object-src 'none'; form-action 'self'; base-uri 'self'
 ```
 
+Illumify's own analytics (PostHog) is being added to this policy: `script-src` and `connect-src` also
+list `https://us.i.posthog.com https://us-assets.i.posthog.com`, and `worker-src` becomes `blob:` for its
+session recorder. Those entries are for the platform's script, not for your theme: do not load anything
+from them, and do not depend on a worker.
+
 Read as instructions:
 
 | You want to | Allowed? |
@@ -740,7 +775,7 @@ Read as instructions:
 | Inline `<script>` and `<style>` in your own document | Yes |
 | An external image, font or video by `https` URL | **No**. `data:` and `blob:` are allowed |
 | Embed an `<iframe>` — a video, a map, a widget | **No** — `frame-src 'none'` |
-| A web worker or service worker | **No** — `worker-src 'none'` |
+| A web worker or service worker | **No** — `worker-src` admits only the platform's analytics recorder |
 | `<object>` / `<embed>` | **No** — `object-src 'none'` |
 | Submit a form to another origin | **No** — `form-action 'self'` |
 | Write your own `<base>` tag | **No** — `base-uri 'self'`, and the server already injected one |
@@ -858,8 +893,12 @@ guessing the heavy one is the expensive mistake.
 - **Do not send money, a SKU, a batch, a UOM or a conversion to the cart.** A line is `offerId`,
   its destination key, `quantity` and the `offerRevision` you displayed. Everything else is re-derived
   and re-priced.
-- **Do not treat `409 PricingChanged` or `409 CartVersionConflict` as errors.** Both carry the current
-  cart and both are instructions. Do not retry either with the body that was refused.
+- **Do not treat `409 PricingChanged` or `409 CartVersionConflict` as errors.** Both are instructions.
+  Use `response.cart` when it is attached; when it is not (checkout calls, and some cart writes), read
+  the cart again with `getCart`. Do not retry either with the body that was refused.
+- **Do not show a code or `error.message` to a shopper, and do not swallow a refusal silently.** When a
+  cart or checkout call rejects, show `error.response.message` as plain text next to what failed, or your
+  own sentence when there is none.
 - **Do not call `getPackages` from the grid**, do not filter or second-guess the packages it returns, and
   do not put a quantity input or stepper on a package. A package line is `quantity: 1`; anything else is
   `400 InvalidQuantity`.
