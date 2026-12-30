@@ -872,8 +872,111 @@ brings `@tanstack/react-virtual`, `zustand`, `dayjs` and two `@atlaskit/pragmati
 packages, on top of the MUI and Emotion the peers require. On a storefront that is a real cost to a
 shopper on a phone, and it is the reason this is the third answer rather than the first.
 
+**Wrap it in its own error boundary**, so a failure in the grid does not take the page with it: see the
+next section.
+
 If you are unsure which the owner meant, ask. "Table" and "spreadsheet" are different requests, and
 guessing the heavy one is the expensive mistake.
+
+## A shopper must never see a blank page
+
+When a script fails to load, throws before the first render, or throws while rendering, the browser
+shows an empty white page. The shopper gets no message, and nobody is told. Four things prevent it. A new
+project has all four; **if yours lacks one, add it**, and do not remove one to simplify the project.
+
+**1. The guard in every shopper HTML entry.** It covers what React cannot: a script that did not load, a
+syntax the browser does not know, an error during import, a page still empty after 20 seconds. It must
+stay an inline `<script>` in `<head>`, in old JavaScript syntax. It shows its message only while `#root`
+is empty, so an error on a working page does not cover that page. You may change the words and the style;
+keep the style inline, because the stylesheet may be what failed.
+
+```html
+    <script>
+      // Shows #load-failed while #root is empty after an error, or after 20 seconds. Keep it inline,
+      // in <head> and in old syntax, so it still runs when the app's own script cannot.
+      (function () {
+        var failed = false;
+        function update() {
+          var root = document.getElementById("root");
+          var message = document.getElementById("load-failed");
+          if (root && message) message.hidden = !failed || root.childElementCount > 0;
+        }
+        function fail() {
+          failed = true;
+          setTimeout(update, 0);
+        }
+        // The last argument also catches a script or stylesheet that fails to load: those events do not bubble.
+        window.addEventListener("error", fail, true);
+        window.addEventListener("unhandledrejection", fail);
+        document.addEventListener("DOMContentLoaded", function () {
+          new MutationObserver(update).observe(document.getElementById("root"), { childList: true });
+          update();
+        });
+        setTimeout(fail, 20000);
+      })();
+    </script>
+```
+
+In `<body>`, straight after `<div id="root"></div>`:
+
+```html
+    <div id="load-failed" role="alert" hidden style="padding: 48px 16px; text-align: center; font: 16px/1.5 system-ui, sans-serif">
+      <p>This page did not load. Check your connection and refresh.</p>
+      <button type="button" onclick="location.reload()">Refresh</button>
+      <p>If it keeps happening, update your browser or contact the store.</p>
+    </div>
+    <noscript>This page needs JavaScript. Turn it on and refresh.</noscript>
+```
+
+Do not add it to `print.html`: that page reports failure through `data-illumify-export-state`.
+
+**2. An error boundary around the app, and one around each heavy part.** React removes the whole page
+when a render throws and nothing catches it. `src/error-boundary.tsx` is wired in `src/main.tsx`. Put a
+second `<ErrorBoundary fallback={…}>` around the spreadsheet and around any other large widget, so its
+failure leaves the menu, the cart and the rest of the page working. With client-side routing, give the
+boundary `key={route}`, or one failed page stays failed after the shopper moves to another.
+
+If you write your own, implement `getDerivedStateFromError`, and call `window.reportError(error)` when it
+exists in `componentDidCatch`: a caught error is otherwise invisible to error monitoring. Never show the
+error's text to a shopper.
+
+**3. Loading, empty and error states for every read.** A boundary does not catch a rejected promise or an
+error in an event handler. A page that renders `null` until its data arrives is blank when the data never
+does. Render something at once, say so when there are no products, and on failure show a sentence and a
+button that tries again.
+
+**4. Support for older browsers, done by the build.** One method the browser lacks is enough to blank a
+page, and it is often called by a dependency rather than by your code. `@vitejs/plugin-legacy` finds the
+built-ins the finished bundle uses, dependencies included, and adds the missing ones:
+
+```ts
+legacy({
+  modernTargets: "chrome >= 87, edge >= 88, firefox >= 78, safari >= 14, ios >= 14",
+  modernPolyfills: true,
+  renderLegacyChunks: false,
+}),
+```
+
+Its major version must match Vite's (`@vitejs/plugin-legacy@6` for Vite 6), and it needs `terser`
+installed. `illumify build` then lists an `assets/polyfills-*.js`. `illumify dev` adds no polyfills, so a
+preview in an old browser can fail where the built theme works. What the plugin does **not** cover:
+
+- **Browser APIs.** `crypto.randomUUID`, which a checkout's `idempotencyKey` usually comes from, is
+  missing before Safari 15.4; `src/polyfills.ts` adds it and must be the first import of each entry. Check
+  that any other recent API exists before you call it, such as `requestIdleCallback` or
+  `AbortSignal.timeout`.
+- **Regular-expression lookbehind**, `(?<=…)` and `(?<!…)`. It throws before Safari 16.4. Do not use it.
+- **`localStorage` and `sessionStorage`.** They can throw in private windows. Wrap every read and write in
+  `try`/`catch`, and render without the value.
+
+**Check it before you hand the theme over.** Under `illumify dev --fixtures`, make each change, look at
+the page, and undo it:
+
+| Break it | The shopper must see |
+| --- | --- |
+| `throw new Error("test")` as the first line inside `App` | The error boundary's message |
+| `throw new Error("test")` at the top level of `src/app.tsx` | "This page did not load", with Refresh |
+| The same `throw` inside the spreadsheet or another wrapped widget | Its fallback, with the rest of the page working |
 
 ## What you must not do
 
@@ -914,6 +1017,8 @@ guessing the heavy one is the expensive mistake.
   being built. In particular, do not restore `base: process.env.ILLUMIFY_ASSET_BASE ?? "/"`: that
   variable is never set. A root-relative build can look fine locally while its scripts resolve to the
   origin root and the deployed document is blank.
+- **Do not remove the blank-page guard, the error boundary, `src/polyfills.ts` or the `legacy()` plugin.**
+  Nothing looks different without them until a shopper gets a white page.
 - **Do not put a route in `pages` whose `entry` your build does not emit.** `illumify build` fails,
   and the server would refuse the upload anyway.
 - **Do not design around a third-party API, a CDN script, an external image or an `<iframe>`.** The
