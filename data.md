@@ -424,9 +424,9 @@ environment omits the key.
 When the list is not empty, show a **required** "Payment terms" select at checkout. A shopper the seller knows
 (customer link or matched sign-in) starts at the terms saved on their customer record: each `facilityList`
 entry has a `paymentTermKey`, the `key` of the option to preselect, or `null` when nothing usable is saved.
-Preselect it for the location in use. When the cart ships to several locations and their keys differ,
-preselect nothing and let the shopper either pick one for all orders or leave each order on its own saved
-terms. A guest has no saved terms: start with no default. When the list is empty, show nothing.
+Preselect it for the location in use. When the cart ships to several locations and their keys differ, add a
+first option such as "Saved terms for each location", select it, and omit `paymentTermKey` while it is
+selected: each order then gets the terms saved for its own location. A guest has no saved terms: start with no default. When the list is empty, show nothing.
 
 The server does not require the choice. Without `paymentTermKey`, each order of a known customer gets the
 terms saved for its location, also while the company setting is off. A guest order gets no payment terms,
