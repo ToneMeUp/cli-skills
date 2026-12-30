@@ -561,6 +561,8 @@ This CLI still cannot publish, roll back, or move an assignment or its pin. All 
   way to see customer pricing without being one.
 
 **Then open the preview and use the page.** A successful upload is not the same as the pages working.
+If it is blank, or before you hand over any theme, go through "A shopper must never see a blank page" in
+`illumify skills get app`.
 
 ## `illumify handoff`
 
