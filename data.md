@@ -415,7 +415,8 @@ the list; "Ask my rep" still reads `session.salesRep`.
 
 ### The payment term choice
 
-`session.paymentTermOptionList` is `{ key, name }[]`, ordered by name: the seller's own payment terms. It is
+`session.paymentTermOptionList` is `{ key, name }[]`, ordered by name: the seller's own payment terms. When the
+seller's facilities keep separate books, only the names that all of them have are listed. The list is
 filled on public and private sites, for a guest, a customer-link shopper and a signed-in shopper, but only
 when the company turned on Company Settings > Sales > "Let Storefront Buyers Pick Payment Terms" (off by
 default). Otherwise it is `[]`. **Read it as `session.paymentTermOptionList ?? []`**, because an older
@@ -429,8 +430,8 @@ first option such as "Saved terms for each location", select it, and omit `payme
 selected: each order then gets the terms saved for its own location. A guest has no saved terms: start with no default. When the list is empty, show nothing.
 
 The server does not require the choice. Without `paymentTermKey`, each order of a known customer gets the
-terms saved for its location, also while the company setting is off. A guest order gets no payment terms,
-and the seller has to add them.
+terms saved for its location, also while the company setting is off. So does a guest whose licence matches one
+of the seller's customers. Any other guest order gets no payment terms, and the seller has to add them.
 
 Send the chosen `key` on `checkout` as `paymentTermKey`, never the `name`. The pick goes on every order of
 the checkout and is used instead of the terms saved on the customer; the customer record does not change. A key the seller
