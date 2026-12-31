@@ -554,6 +554,7 @@ cart state before considering another read.
 | `PricingChanged` | Show the attached repriced cart and ask the shopper to review the new prices. |
 | `InsufficientInventory` | Reduce quantities across destinations to fit available stock. |
 | `OfferUnavailable`, `InvalidOffer` | Remove the unavailable line or choose a currently listed offer. |
+| `PaymentTermUnavailable` | Read the session again and let the shopper pick from the new `paymentTermOptionList`. |
 | `FacilitySelectionRequired`, `InvalidCustomerFacility` | Choose a current destination. |
 | `InvalidGuestAllocation` | Correct the delivery allocation for the affected line. |
 | `InvalidQuantity` | Enter a positive quantity with at most four decimal places; a package is exactly one. |
@@ -594,12 +595,12 @@ same orders, and a fresh key on a retry places a second order. Save the complete
 resends both unchanged.
 
 **`checkout` also takes an optional `note`** (at most 1000 characters after trim) that goes on every
-order of the checkout, and `salesRepKey` from the session's `salesRepOptionList` (`illumify skills get
-data`). The server does not store the note on the cart, so keep it in the browser — `sessionStorage`
+order of the checkout, `salesRepKey` from the session's `salesRepOptionList`, and `paymentTermKey` from its
+`paymentTermOptionList` (`illumify skills get data`). The server does not store the note on the cart, so keep it in the browser — `sessionStorage`
 under one key per site slug — until checkout, send it trimmed, omit it when empty, and clear it after a
 placed order, including a `503` that carries `orderList`. Over 1000 is `400 NoteTooLong` with no order:
 keep the text and ask for a shorter one. Build the body once per attempt: the same `idempotencyKey` with
-a changed `note` or `salesRepKey` is `409 IdempotencyConflict`, so an edit after a refusal is a new
+a changed `note`, `salesRepKey` or `paymentTermKey` is `409 IdempotencyConflict`, so an edit after a refusal is a new
 attempt with a new key.
 
 **A `503` can mean the orders were placed.** When the orders commit but the post-commit approval

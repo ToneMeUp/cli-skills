@@ -379,6 +379,7 @@ is already on `config`.) These six are the reason to call:
 | `stateList` | The US states a **guest** may name a destination in, each `{ id, name, shortName }`, ordered by name. Submit the chosen `id` as `guestFacilityList[n].stateId`. **Empty for a signed-in or customer-link shopper** — they cannot submit a guest destination — so read its length before rendering the field. `illumify skills get app` has the whole rule |
 | `salesRep` | The rep on the seller's customer record the shopper matched: `{ name, email, phone }` with `email` and `phone` each nullable and no ids, or `null`. Below |
 | `salesRepOptionList` | On a public site whose company turned the pick on, the reps an anonymous shopper may pick, each `{ key, name }`; otherwise `[]`. Below |
+| `paymentTermOptionList` | When the company turned the choice on, the payment terms the shopper may pick, each `{ key, name }`, on every site and for every shopper; otherwise `[]`. Below |
 
 ### The sales rep
 
@@ -411,6 +412,31 @@ Send the chosen `key` on `checkout` as `salesRepKey`, never the `name`; the key 
 parse it, and omit the field when nothing is picked. An assigned rep wins over the pick, and a bad, stale
 or foreign key never fails the order — the order just has no picked rep. There is no contact detail in
 the list; "Ask my rep" still reads `session.salesRep`.
+
+### The payment term choice
+
+`session.paymentTermOptionList` is `{ key, name }[]`, ordered by name: the seller's own payment terms. When the
+seller's facilities keep separate books, only the names that all of them have are listed. The list is
+filled on public and private sites, for a guest, a customer-link shopper and a signed-in shopper, but only
+when the company turned on Company Settings > Sales > "Let Storefront Buyers Pick Payment Terms" (off by
+default). Otherwise it is `[]`. **Read it as `session.paymentTermOptionList ?? []`**, because an older
+environment omits the key.
+
+When the list is not empty, show a **required** "Payment terms" select at checkout. A shopper the seller knows
+(customer link or matched sign-in) starts at the terms saved on their customer record: each `facilityList`
+entry has a `paymentTermKey`, the `key` of the option to preselect, or `null` when nothing usable is saved.
+Preselect it for the location in use. When the cart ships to several locations and their keys differ, add a
+first option such as "Saved terms for each location", select it, and omit `paymentTermKey` while it is
+selected: each order then gets the terms saved for its own location. A guest has no saved terms: start with no default. When the list is empty, show nothing.
+
+The server does not require the choice. Without `paymentTermKey`, each order of a known customer gets the
+terms saved for its location, also while the company setting is off. So does a guest whose licence matches one
+of the seller's customers. Any other guest order gets no payment terms, and the seller has to add them.
+
+Send the chosen `key` on `checkout` as `paymentTermKey`, never the `name`. The pick goes on every order of
+the checkout and is used instead of the terms saved on the customer; the customer record does not change. A key the seller
+no longer offers is `409 PaymentTermUnavailable` and nothing is saved: show the message, read the session
+again and let the shopper pick again.
 
 **`session.themeKey` is `null` under `illumify dev --fixtures`** — nothing has been uploaded, and a
 made-up 64-hex value would name nothing while reading as an answer. The type says `string`, so a page
