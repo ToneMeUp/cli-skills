@@ -234,6 +234,8 @@ window.IllumifyStorefront = {
   replaceCart,         // (body) => Promise<Cart>          — ABSENT under Preview
   prepareCheckout,     // (body) => Promise<Prepared>      — ABSENT under Preview
   checkout,            // (body) => Promise<Result>        — ABSENT under Preview
+  submitContactForm,   // (body) => Promise<{ status: "Accepted" }> — ABSENT under Preview
+  requestAccountChange, // (body) => Promise<{ status, submittedOn }> — customer link and account ONLY
 };
 ```
 
@@ -250,6 +252,12 @@ Four properties are worth stating rather than discovering:
 - **The four cart methods are absent — not `null` — under `accessMode: "Preview"`.** A hosted preview
   cannot write a cart or place an order, by construction. Branch on `accessMode` and render a
   read-only cart; do not call and catch.
+- **Two later methods did not change `version`, so feature-detect them.** `submitContactForm` is
+  absent under `"Preview"`; `requestAccountChange` exists only under `"CustomerLink"` and
+  `"SignedInAccount"`. Both are absent under `illumify dev` and on an environment older than the
+  change, and `version` stays `2`. Test `typeof window.IllumifyStorefront?.submitContactForm === "function"`
+  (and the same for `requestAccountChange`). Your project's `src/storefront.d.ts` may not declare them
+  yet: see "Types for the two later methods", below.
 
 **There is a second, underscored global on the page — `window.__ILLUMIFY_STOREFRONT__` — and a theme
 MUST NOT read it.** It is how the document renderer hands its configuration to its own bootstrap and
@@ -705,6 +713,238 @@ drafts by that pair, send the complete set on every replacement, and sum all tho
 offer's one shared `availableQuantity`. An absent key is `FacilitySelectionRequired`; a key no longer in
 the session is `InvalidCustomerFacility`.
 
+## Asking the seller to change account details
+
+A known customer can see their own business name, addresses, licences and buyer contacts on the
+session (`illumify skills get data`, "The buyer's own account data") and can **ask** the seller to
+correct some of them. One call:
+
+```ts
+const sf = window.IllumifyStorefront;
+if (typeof sf?.requestAccountChange === "function") {
+  await sf.requestAccountChange(body); // { status: "Pending", submittedOn }
+}
+```
+
+**Nothing changes when the call succeeds.** The seller's sales rep gets a task, and only their
+approval changes the customer record. Say so on the page ("Sent to your sales rep for review"), keep
+showing the current values, and do not write the requested values into your own state. There is no
+read for a pending request and no notice when it is decided: after an approval the next `getSession()`
+simply returns the new values. Nothing stops a second request for the same field, so disable the form
+after a `200`.
+
+Show the form only when the method exists (above) and the session carries the value to edit. A
+signed-in shopper who matched no customer has no account data, and the call answers `404`.
+
+### What can change, and what cannot
+
+| Member of `changes` | Changes | Rule |
+| --- | --- | --- |
+| `businessName` | The customer's name | 1 to 256 characters |
+| `address` | The headquarters address of **one** facility | Send all five parts, also the unchanged ones: the address is compared and written whole. `line1`, `city`, `state` and `postal` are required; a blank `line2` clears it. Each part up to 256 characters. `state` is the US state code, as `address.state` shows it. Needs `customerFacilityKey` |
+| `buyerContact.firstName` + `lastName` | The buyer contact's name | Always send both, each up to 256 characters; one alone is refused |
+| `buyerContact.email` | That contact's email | A valid address, up to 256 characters |
+| `buyerContact.phone` | That contact's phone | Up to 256 characters |
+
+**Not changeable:** the licence number, the facility name, and who the buyer contact is. A request
+cannot add or replace a contact, and cannot clear an email or a phone (a blank one means "not asked").
+When the facility's `address` is `null`, the `buyerContact` is `null`, or the contact's `email` is
+`null`, there is nothing on file to change: the server answers `400` with "Ask your sales rep", so do
+not offer that field. A `null` phone, `line2`, first name or last name on an existing contact can be
+filled in.
+
+**A name change is a correction of the same person.** Next to the name fields, show exactly:
+"Is a different person your buyer now? Ask your sales rep to add them."
+
+**`buyerContact.name` is display only.** Show it, never let the shopper edit it, never split it into
+first and last. In a request, send it unchanged or leave it out; the server ignores it.
+
+### The request
+
+```ts
+{
+  clientRequestId: string,        // a new UUID per change the shopper submits
+  customerKey?: string,           // group link ONLY: the store, from session.buyingScope.customerList
+  customerFacilityKey?: string,   // from session.facilityList; picks the facility
+  changes: { businessName?, address?, buyerContact? },
+}
+```
+
+- **Send only the members the shopper edited.** The server ignores a value equal to the current one,
+  and a request where nothing differs is `400`.
+- **`customerFacilityKey` picks the target.** With it, `address` and `buyerContact` are that
+  facility's. Without it, `buyerContact` is the session's `buyerContact` and an `address` is refused.
+  `businessName` is always the customer's. One request has one target: send a second request for a
+  second facility.
+- **On a group link `customerKey` is required**; on every other link sending it is `400`.
+
+```ts
+// One customer (not a group link), first facility, the shopper edited the phone only.
+const facility = session.facilityList[0];
+if (!facility?.buyerContact) return;            // nothing on file: do not show the form
+const body = {
+  clientRequestId: newUuid(),                   // crypto.randomUUID() or a fallback; keep it with the body
+  customerFacilityKey: facility.customerFacilityKey,
+  changes: { buyerContact: { phone: "555-0100" } },
+};
+const sf = window.IllumifyStorefront;
+if (typeof sf?.requestAccountChange !== "function") return; // see "feature-detect" above
+try {
+  await sf.requestAccountChange(body);
+  showSent();                                   // "Sent to your sales rep for review"
+} catch (caught) {
+  const error = caught as IllumifyStorefrontRequestError; // a network failure has no status
+  if (error.status === 400) showMessage(error.response?.message ?? "Check the form.");
+  else if (error.status === 404) hideForm();
+  else if (error.status === 429) showMessage("You sent several requests. Try again later.");
+  else if (error.status === 409) showMessage("Reload the page and try again.");
+  else if (!error.status || error.status >= 500) offerRetry(body); // the SAME body and id
+}
+```
+
+### Sending twice, and the refusals
+
+`clientRequestId` makes a retry safe. The same id with the same target and the same changes answers
+`200` with the first answer, creates nothing and costs nothing. So after a network failure or an
+unknown outcome, resend the **identical saved body**. A new change gets a new id.
+
+The error is the adapter's usual one: `error.status`, and `error.response` as `{ code, message }`.
+
+| Status and code | Meaning | What the theme does |
+| --- | --- | --- |
+| `400 InvalidChangeRequest` | A value is bad, nothing differs, the target is wrong, or the contact cannot be changed here: it is shared with another company, it has its own login, or the new name is already another contact's ("This contact cannot be changed here. Ask your sales rep.") | Show `error.response.message` as it is. Do not retry the same body |
+| `404 NotFound` | No customer for this shopper, or the link is gone | Hide the form |
+| `409 ChangeRequestConflict` | This `clientRequestId` was already used for a different change | A theme bug: make a new id for a new change. Do not retry |
+| `429 TooManyChangeRequests` | Too many requests for this customer | Ask the shopper to try again later (minutes, not seconds). The adapter does not expose `Retry-After`. A replay is not counted |
+| `503 ChangeRequestBusy` | The same request is still being processed | Resend the identical body after a few seconds |
+| `403 InvalidStorefrontWrite` | The call went round the adapter | Never `fetch` this route yourself |
+
+### What the seller sees
+
+The customer's sales rep gets the task "Review storefront customer change"; with no rep it is
+unassigned. It shows the current and the requested value of each asked field. **Approve** writes only
+those fields to the customer record. **Reject** needs a reason. If one of the asked fields changed on
+the customer record after the request, the seller cannot approve it: they correct the record
+themselves and reject the request.
+The theme is told none of this.
+
+## A contact form
+
+Any shopper can write to the seller from the theme, also an anonymous one. One call sends one email
+to the seller:
+
+```ts
+const sf = window.IllumifyStorefront;
+if (typeof sf?.submitContactForm === "function") {
+  await sf.submitContactForm(body); // { status: "Accepted" }
+}
+```
+
+By default the email goes to the seller's company email on file in Illumify (the profit center's,
+else the root company's). The address is never shown to the shopper. When the seller has no address, every message is
+refused with `409 ContactNotConfigured`: show the message and the seller's other contact details.
+
+Show the form only when the method exists (above). Under `"Preview"` it is absent: show the form with
+the button disabled. Under `illumify dev` both later methods are absent, so development never emails a
+seller: test the form on an uploaded theme.
+
+### The request
+
+```ts
+{
+  clientRequestId: string,             // a UUID, one per message, see below
+  email: string,                       // the shopper's address, up to 254 characters
+  message: string,                     // up to 20,000 characters, see the limits below
+  messageFormat?: "PlainText" | "Html", // default "PlainText"
+  website?: string,                    // the trap field, below: send its value, normally ""
+}
+```
+
+- **Do not send the customer's name, location or contact.** The server adds what it knows about a
+  customer-link or signed-in shopper to the email. A theme cannot change it.
+- **`clientRequestId`: make one when the shopper starts a message.** Keep it for retries of the same
+  text. Make a new one when the text or the email changes, and after a success. It must be a UUID
+  (both this call and `requestAccountChange` refuse anything else). `crypto.randomUUID()` is missing in
+  older browsers, so use a fallback that also makes a UUID.
+- **Disable the button while sending.** After `200` show "We sent your message. The seller will answer
+  at {email}.", with the address the shopper typed, so a typing mistake is seen.
+
+### Plain text or formatted text
+
+Default: a `<textarea>` and `messageFormat: "PlainText"`. The server encodes the text and keeps line
+breaks. **Never send textarea text as `"Html"`**: everything between `<` and `>` would be lost.
+
+`"Html"` is for a rich-text editor only (for example TipTap: send `editor.getHTML()`). The server
+cleans it again and keeps only simple formatting: links, images and scripts are removed.
+
+**Limits.** The request body is at most 32 KB, the message at most 20,000 characters, and a `"Html"`
+message at most 300 `<` characters. The finished email is at most 24,000 characters, and encoding (for
+plain text) or cleaning (for formatted text) makes it longer than the message. So a long message, a
+message with many `&` or `<`, or non-Latin text can get `413` before 20,000 characters. Put the class `ph-no-capture` on the editor so session recording does not capture it.
+
+### The trap field
+
+Add one text input named `website`, moved off screen with CSS (not `display: none`), with
+`tabindex="-1"`, `autocomplete="off"` and `aria-hidden="true"`, and a neutral label. Send its value. A
+person never fills it. When it is filled, the server answers `200` and sends nothing.
+
+### Sending twice, and the refusals
+
+Resend the **identical body** from the same page. Within an hour, the same `clientRequestId` with the
+same email, format and text usually answers with the first answer and sends no second email; on a rare
+retry a second email can still go out. The same id with a different text is
+`409 ContactRequestConflict`.
+
+Show `error.response.message`; every code below has a message written for the shopper.
+
+| Status and code | Meaning | What the theme does |
+| --- | --- | --- |
+| `400 InvalidContactForm` | A field is missing or wrong, or the message is blank | Show the message. Do not resend the same body |
+| `400 InvalidContactEmail` | The email is not one valid address | Show the message next to the email field |
+| `403 InvalidStorefrontWrite` | The write check failed: the call went round the adapter, or came from another origin | Never `fetch` this route yourself |
+| `404 StorefrontNotFound` | The store or the link is gone | Show the message |
+| `409 ContactRequestConflict` | This id was used for a different message | A theme bug: make a new id for a new text |
+| `409 ContactNotConfigured` | The seller has no address for the form | Show the message and other ways to reach the seller |
+| `413 ContactTooLarge` | The message is too long, or has too many tags | Ask the shopper to shorten it |
+| `429 TooManyContactRequests` | Too many messages: from this customer, on this store, or across all stores | Ask the shopper to wait (minutes). The same id may be sent again later |
+| `503 ContactSendFailed` | The email could not be confirmed as sent | Offer a retry with the same body and id |
+
+### Types for the two later methods
+
+A project made before these methods has a `src/storefront.d.ts` without them, so a `typeof` check or a
+call does not compile. Add a file `src/storefront-later-methods.d.ts`; it merges into the declared
+global:
+
+```ts
+interface IllumifyStorefront {
+  /** Absent under "Preview" and `illumify dev`. */
+  submitContactForm?(body: {
+    clientRequestId: string;
+    email: string;
+    message: string;
+    messageFormat?: "PlainText" | "Html";
+    website?: string;
+  }): Promise<{ status: "Accepted" }>;
+  /** Only under "CustomerLink" and "SignedInAccount"; absent under `illumify dev`. */
+  requestAccountChange?(body: {
+    clientRequestId: string;
+    customerKey?: string;
+    customerFacilityKey?: string;
+    changes: {
+      businessName?: string;
+      address?: { line1: string; line2?: string | null; city: string; state: string; postal: string };
+      buyerContact?: {
+        name?: string | null;
+        firstName?: string | null;
+        lastName?: string | null;
+        email?: string | null;
+        phone?: string | null;
+      };
+    };
+  }): Promise<{ status: "Pending"; submittedOn: string }>;
+}
+```
+
 ## Selling packages: the product page, then the cart line
 
 A seller can sell **one exact, whole package** of a batch instead of an amount of it. `illumify skills get
@@ -993,6 +1233,10 @@ the page, and undo it:
   header to make it work.** Omitting it is `403 InvalidStorefrontWrite`, which reads as a refusal by the
   storefront rather than by the route you skipped; hard-coding it pins your theme to an unversioned
   internal value. Use `replaceCart`, `prepareCheckout` and `checkout`.
+- **Do not put the seller's email address in the theme.** The contact form sends to it, and the
+  shopper never needs to see it.
+- **Do not show a requested account change as done.** `requestAccountChange` only asks; the seller
+  approves or rejects later, and the session keeps the current values until then.
 - **Do not send money, a SKU, a batch, a UOM or a conversion to the cart.** A line is `offerId`,
   its destination key, `quantity` and the `offerRevision` you displayed. Everything else is re-derived
   and re-priced.

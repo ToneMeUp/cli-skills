@@ -149,6 +149,12 @@ environment omits both fields), render it only when it is not `null`, and never 
 onto batch rows. The `classIds` filter and the `classes` facet still use the **item's** class, so an item
 with a Sativa batch is not found under Sativa unless the item itself is. Cart lines carry no batch class.
 
+**A batch offer can have a harvest date.** `offer.harvestDate` is a `"yyyy-MM-dd"` string: the
+earliest harvest start in the batch's lineage. It is `null` on an item-grain offer, for a batch with
+no dated harvest, and when the lookup failed. Read it as `offer.harvestDate ?? null` (an older
+environment omits it). The strings sort correctly as text; put `null` last. It is display data: it is
+not part of `offerRevision`, and cart lines do not carry it.
+
 ### 4. Missing money is `null` and never `0`
 
 `unitPrice` is **gross**. `discountPercent` is resolved independently and stays separate — do not
@@ -375,7 +381,8 @@ is already on `config`.) These six are the reason to call:
 | `pricingContext` | `"Public"` or `"Customer"` — the field to reason about prices with |
 | `currencyCode` | ISO 4217 for every money value in the catalogue |
 | `accessPolicy` | `customerLinkEnabled`, `signInEnabled`, `signInRequiresInvite` |
-| `facilityList` | Known-customer cart destinations, each `{ customerFacilityKey, name, salesRep }`; empty for a public shopper. See fact 9 |
+| `facilityList` | Known-customer cart destinations, each `{ customerFacilityKey, name, salesRep }` plus the optional `address`, `licenseNumber` and `buyerContact` below; empty for a public shopper. See fact 9 |
+| `businessName`, `buyerContact` | The matched customer's own name and buyer contact, or `null`. Below |
 | `stateList` | The US states a **guest** may name a destination in, each `{ id, name, shortName }`, ordered by name. Submit the chosen `id` as `guestFacilityList[n].stateId`. **Empty for a signed-in or customer-link shopper** — they cannot submit a guest destination — so read its length before rendering the field. `illumify skills get app` has the whole rule |
 | `salesRep` | The rep on the seller's customer record the shopper matched: `{ name, email, phone }` with `email` and `phone` each nullable and no ids, or `null`. Below |
 | `salesRepOptionList` | On a public site whose company turned the pick on, the reps an anonymous shopper may pick, each `{ key, name }`; otherwise `[]`. Below |
@@ -411,6 +418,37 @@ Send the chosen `key` on `checkout` as `salesRepKey`, never the `name`; the key 
 parse it, and omit the field when nothing is picked. An assigned rep wins over the pick, and a bad, stale
 or foreign key never fails the order — the order just has no picked rep. There is no contact detail in
 the list; "Ask my rep" still reads `session.salesRep`.
+
+### The buyer's own account data
+
+A customer-link or signed-in shopper who matched a customer can see their own details, so order review
+can say more than "Your account":
+
+| Where | Field | Value |
+| --- | --- | --- |
+| session | `businessName` | The customer's name |
+| session | `buyerContact` | The customer's buyer contact |
+| each `facilityList` entry | `name` | The facility name (as before) |
+| each `facilityList` entry | `address` | `{ line1, line2, city, state, postal }`, the headquarters address; `state` is the state code |
+| each `facilityList` entry | `licenseNumber` | The facility's licence, read-only |
+| each `facilityList` entry | `buyerContact` | That facility's own buyer contact; no fallback to the customer's |
+
+A `buyerContact` is `{ name, firstName, lastName, email, phone }`. `name` is the display name; use
+`firstName` and `lastName` only as the two inputs of an edit form. It is the same type as `salesRep`,
+where `firstName` and `lastName` are always `null`.
+
+**Every new field is optional** (the facility `name` is not new and stays as before). Read each as
+`value ?? null` and render nothing for `null`; a theme that ignores them keeps working. They are all
+`null` for an anonymous shopper, a signed-in shopper who matched no customer, and every Preview (also
+a customer preview). A single value is `null` when it is blank or not on file, and each part of an address can be `null` on its own. On a
+group link the session-level `businessName` and `buyerContact` are `null`: the store name is
+`buyingScope.customerList[n].customerName`, and each destination carries its own data. There are no
+ids. Cart and checkout responses carry no address: join a line's `customerFacilityKey` to
+`session.facilityList`.
+
+The shopper can ask the seller to correct the business name, a facility address and the buyer
+contact, with `requestAccountChange` on the injected global (not in this package, like the cart).
+`illumify skills get app` has it: "Asking the seller to change account details".
 
 **`session.themeKey` is `null` under `illumify dev --fixtures`** — nothing has been uploaded, and a
 made-up 64-hex value would name nothing while reading as an answer. The type says `string`, so a page
